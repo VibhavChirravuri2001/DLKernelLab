@@ -23,6 +23,20 @@ deep learning systems.
 The repository is intentionally small enough to reason about, profile, and
 iterate on in public.
 
+## Current status
+
+The lab currently includes runnable implementations for:
+
+- GEMM baseline and tiled shared-memory variants
+- Layer norm baseline and block-reduction variants
+- Softmax baseline and block-reduction variants
+
+Each implemented kernel path is paired with:
+
+- a CPU reference for correctness checks,
+- a benchmark entrypoint that can compare baseline vs optimized variants,
+- focused notes about what to inspect in Nsight Compute.
+
 ## Optimization themes
 
 - Coalesced global memory access
@@ -55,3 +69,17 @@ cmake --build build --config Release
 
 Later commits will add per-kernel optimization notes and Nsight Compute command
 recipes to reproduce the profiling passes.
+
+## Benchmark examples
+
+```powershell
+.\build\Release\dlkernellab_bench.exe --kernel gemm --variant all --rows 1024 --cols 1024 --inner 1024
+.\build\Release\dlkernellab_bench.exe --kernel layer_norm --variant all --rows 4096 --cols 1024
+.\build\Release\dlkernellab_bench.exe --kernel softmax --variant all --rows 4096 --cols 1024
+```
+
+More benchmark and profiler examples are documented in:
+
+- [benchmarks/README.md](benchmarks/README.md)
+- [docs/profiling-workflow.md](docs/profiling-workflow.md)
+- [profiles/README.md](profiles/README.md)
