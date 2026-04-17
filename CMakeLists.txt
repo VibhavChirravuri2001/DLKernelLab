@@ -51,6 +51,7 @@ target_link_libraries(dlkernellab_info PRIVATE dlkernellab_support)
 if(DLKERNELLAB_HAS_CUDA)
     add_executable(dlkernellab_bench
         src/bench_main.cu
+        src/kernels/gemm.cu
     )
 
     target_link_libraries(dlkernellab_bench PRIVATE dlkernellab_support)

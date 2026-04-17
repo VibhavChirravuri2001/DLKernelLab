@@ -1,30 +1,27 @@
-#include "dlkernellab/benchmark.hpp"
 #include "dlkernellab/cli.hpp"
+#include "dlkernellab/cuda_utils.cuh"
+#include "dlkernellab/gemm.hpp"
+#include "dlkernellab/random_utils.hpp"
 
-#include <cuda_runtime.h>
-
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
-__global__ void warmup_kernel() {}
-
-void check_cuda(cudaError_t status, const char* operation) {
-    if (status != cudaSuccess) {
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));
-    }
-}
-
 void print_device_summary() {
     int device_count = 0;
-    check_cuda(cudaGetDeviceCount(&device_count), "cudaGetDeviceCount");
+    dlk::check_cuda(cudaGetDeviceCount(&device_count), "cudaGetDeviceCount");
     if (device_count == 0) {
         throw std::runtime_error("No CUDA devices detected.");
     }
 
     cudaDeviceProp props{};
-    check_cuda(cudaGetDeviceProperties(&props, 0), "cudaGetDeviceProperties");
+    dlk::check_cuda(cudaGetDeviceProperties(&props, 0), "cudaGetDeviceProperties");
 
     std::cout << "CUDA device: " << props.name << '\n';
     std::cout << "Compute capability: " << props.major << "." << props.minor << '\n';
@@ -33,12 +30,122 @@ void print_device_summary() {
     std::cout << "Max threads per block: " << props.maxThreadsPerBlock << '\n';
 }
 
+double compute_gflops(int m, int n, int k, double avg_ms) {
+    const double flops = 2.0 * static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k);
+    return avg_ms > 0.0 ? flops / (avg_ms * 1.0e6) : 0.0;
+}
+
+bool verify_output(const std::vector<float>& actual, const std::vector<float>& expected) {
+    constexpr float kTolerance = 1.0e-3f;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        const float scale = std::max(1.0f, std::fabs(expected[i]));
+        if (std::fabs(actual[i] - expected[i]) > kTolerance * scale) {
+            std::cerr << "Verification failed at index " << i
+                      << ": expected " << expected[i]
+                      << ", got " << actual[i] << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+void run_gemm_variant(
+    dlk::VariantKind variant,
+    const dlk::BenchmarkOptions& options,
+    const std::vector<float>& host_a,
+    const std::vector<float>& host_b,
+    const std::vector<float>& reference) {
+    const int m = options.rows;
+    const int n = options.cols;
+    const int k = options.inner_dim;
+    const std::size_t a_bytes = static_cast<std::size_t>(m) * k * sizeof(float);
+    const std::size_t b_bytes = static_cast<std::size_t>(k) * n * sizeof(float);
+    const std::size_t c_bytes = static_cast<std::size_t>(m) * n * sizeof(float);
+
+    float* device_a = nullptr;
+    float* device_b = nullptr;
+    float* device_c = nullptr;
+    try {
+        dlk::check_cuda(cudaMalloc(&device_a, a_bytes), "cudaMalloc(device_a)");
+        dlk::check_cuda(cudaMalloc(&device_b, b_bytes), "cudaMalloc(device_b)");
+        dlk::check_cuda(cudaMalloc(&device_c, c_bytes), "cudaMalloc(device_c)");
+
+        dlk::check_cuda(cudaMemcpy(device_a, host_a.data(), a_bytes, cudaMemcpyHostToDevice), "cudaMemcpy(device_a)");
+        dlk::check_cuda(cudaMemcpy(device_b, host_b.data(), b_bytes, cudaMemcpyHostToDevice), "cudaMemcpy(device_b)");
+
+        const auto launch = [&]() {
+            if (variant == dlk::VariantKind::kBaseline) {
+                dlk::gemm::launch_baseline(device_a, device_b, device_c, m, n, k);
+            } else {
+                dlk::gemm::launch_tiled(device_a, device_b, device_c, m, n, k);
+            }
+        };
+
+        launch();
+        dlk::check_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+
+        if (options.verify) {
+            std::vector<float> host_output(static_cast<std::size_t>(m) * n);
+            dlk::check_cuda(cudaMemcpy(host_output.data(), device_c, c_bytes, cudaMemcpyDeviceToHost), "cudaMemcpy(host_output)");
+            if (!verify_output(host_output, reference)) {
+                throw std::runtime_error("GEMM verification failed.");
+            }
+        }
+
+        const dlk::BenchmarkSummary summary =
+            dlk::run_cuda_benchmark(options.warmup_iterations, options.measured_iterations, launch);
+
+        std::cout << "\nGEMM " << dlk::to_string(variant) << '\n';
+        std::cout << "  min_ms: " << summary.min_ms << '\n';
+        std::cout << "  avg_ms: " << summary.avg_ms << '\n';
+        std::cout << "  max_ms: " << summary.max_ms << '\n';
+        std::cout << "  gflops: " << compute_gflops(m, n, k, summary.avg_ms) << '\n';
+
+        dlk::check_cuda(cudaFree(device_a), "cudaFree(device_a)");
+        dlk::check_cuda(cudaFree(device_b), "cudaFree(device_b)");
+        dlk::check_cuda(cudaFree(device_c), "cudaFree(device_c)");
+    } catch (...) {
+        if (device_a != nullptr) {
+            cudaFree(device_a);
+        }
+        if (device_b != nullptr) {
+            cudaFree(device_b);
+        }
+        if (device_c != nullptr) {
+            cudaFree(device_c);
+        }
+        throw;
+    }
+}
+
+void run_gemm_bench(const dlk::BenchmarkOptions& options) {
+    const int m = options.rows;
+    const int n = options.cols;
+    const int k = options.inner_dim;
+
+    std::vector<float> host_a(static_cast<std::size_t>(m) * k);
+    std::vector<float> host_b(static_cast<std::size_t>(k) * n);
+    std::vector<float> reference(static_cast<std::size_t>(m) * n);
+
+    dlk::fill_uniform(host_a);
+    dlk::fill_uniform(host_b);
+    dlk::gemm::reference_gemm(host_a, host_b, reference, m, n, k);
+
+    if (options.variant == dlk::VariantKind::kAll) {
+        run_gemm_variant(dlk::VariantKind::kBaseline, options, host_a, host_b, reference);
+        run_gemm_variant(dlk::VariantKind::kOptimized, options, host_a, host_b, reference);
+        return;
+    }
+
+    run_gemm_variant(options.variant, options, host_a, host_b, reference);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const dlk::BenchmarkOptions options = dlk::parse_cli(argc, argv);
 
-    check_cuda(cudaFree(nullptr), "cudaFree");
+    dlk::check_cuda(cudaFree(nullptr), "cudaFree");
     print_device_summary();
 
     std::cout << "\nRequested run\n";
@@ -50,19 +157,10 @@ int main(int argc, char** argv) {
     std::cout << "  warmup: " << options.warmup_iterations << '\n';
     std::cout << "  iters: " << options.measured_iterations << '\n';
 
-    const auto summary = dlk::run_benchmark(
-        options.warmup_iterations,
-        options.measured_iterations,
-        []() {
-            warmup_kernel<<<1, 1>>>();
-            check_cuda(cudaGetLastError(), "warmup_kernel launch");
-            check_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
-        });
+    if (options.kernel == dlk::KernelKind::kGemm) {
+        run_gemm_bench(options);
+        return 0;
+    }
 
-    std::cout << "\nCurrent scaffold benchmark (kernel launch overhead only)\n";
-    std::cout << "  min_ms: " << summary.min_ms << '\n';
-    std::cout << "  avg_ms: " << summary.avg_ms << '\n';
-    std::cout << "  max_ms: " << summary.max_ms << '\n';
-    std::cout << "\nReal operator kernels land in the next commits.\n";
-    return 0;
+    throw std::runtime_error("Selected kernel is not implemented yet in this commit.");
 }

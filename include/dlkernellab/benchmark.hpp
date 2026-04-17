@@ -1,7 +1,6 @@
 #pragma once
 
 #include <chrono>
-#include <functional>
 #include <limits>
 #include <string>
 
@@ -13,14 +12,39 @@ struct BenchmarkSummary {
     double avg_ms = 0.0;
 };
 
+class BenchmarkAccumulator {
+public:
+    void add_sample(double elapsed_ms) {
+        summary_.min_ms = elapsed_ms < summary_.min_ms ? elapsed_ms : summary_.min_ms;
+        summary_.max_ms = elapsed_ms > summary_.max_ms ? elapsed_ms : summary_.max_ms;
+        total_ms_ += elapsed_ms;
+        ++sample_count_;
+    }
+
+    BenchmarkSummary finalize() const {
+        BenchmarkSummary summary = summary_;
+        if (sample_count_ == 0) {
+            summary.min_ms = 0.0;
+            summary.avg_ms = 0.0;
+            return summary;
+        }
+        summary.avg_ms = total_ms_ / static_cast<double>(sample_count_);
+        return summary;
+    }
+
+private:
+    BenchmarkSummary summary_{};
+    double total_ms_ = 0.0;
+    int sample_count_ = 0;
+};
+
 template <typename Fn>
 BenchmarkSummary run_benchmark(int warmup_iterations, int measured_iterations, Fn&& fn) {
     for (int i = 0; i < warmup_iterations; ++i) {
         fn();
     }
 
-    BenchmarkSummary summary{};
-    double total_ms = 0.0;
+    BenchmarkAccumulator accumulator;
 
     for (int i = 0; i < measured_iterations; ++i) {
         const auto start = std::chrono::steady_clock::now();
@@ -29,20 +53,10 @@ BenchmarkSummary run_benchmark(int warmup_iterations, int measured_iterations, F
         const auto elapsed =
             std::chrono::duration<double, std::milli>(stop - start).count();
 
-        summary.min_ms = elapsed < summary.min_ms ? elapsed : summary.min_ms;
-        summary.max_ms = elapsed > summary.max_ms ? elapsed : summary.max_ms;
-        total_ms += elapsed;
+        accumulator.add_sample(elapsed);
     }
 
-    summary.avg_ms = measured_iterations > 0
-        ? total_ms / static_cast<double>(measured_iterations)
-        : 0.0;
-
-    if (measured_iterations == 0) {
-        summary.min_ms = 0.0;
-    }
-
-    return summary;
+    return accumulator.finalize();
 }
 
 }  // namespace dlk

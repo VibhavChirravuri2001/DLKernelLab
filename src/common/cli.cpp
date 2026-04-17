@@ -59,10 +59,16 @@ BenchmarkOptions parse_cli(int argc, char** argv) {
             std::exit(0);
         }
         if (flag == "--kernel") {
+            if (i + 1 >= argc) {
+                throw std::invalid_argument("Missing value for flag " + flag);
+            }
             options.kernel = parse_kernel(argv[++i]);
             continue;
         }
         if (flag == "--variant") {
+            if (i + 1 >= argc) {
+                throw std::invalid_argument("Missing value for flag " + flag);
+            }
             options.variant = parse_variant(argv[++i]);
             continue;
         }
