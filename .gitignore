@@ -1,0 +1,30 @@
+# Build outputs
+/build/
+/out/
+/dist/
+
+# CMake
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/compile_commands.json
+/Testing/
+
+# IDE and editor files
+/.vs/
+/.vscode/
+*.user
+*.suo
+*.vcxproj.user
+
+# Profiling outputs
+/profiles/output/
+*.ncu-rep
+*.nsys-rep
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Logs
+*.log
