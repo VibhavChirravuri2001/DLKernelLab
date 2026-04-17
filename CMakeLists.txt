@@ -52,6 +52,8 @@ if(DLKERNELLAB_HAS_CUDA)
     add_executable(dlkernellab_bench
         src/bench_main.cu
         src/kernels/gemm.cu
+        src/kernels/layer_norm.cu
+        src/kernels/softmax.cu
     )
 
     target_link_libraries(dlkernellab_bench PRIVATE dlkernellab_support)
